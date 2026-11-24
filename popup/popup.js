@@ -69,6 +69,38 @@ async function getConnectionStatus() {
   }
 }
 
+const PREMIUM_URL = 'https://whatpulse.org/premium/?utm_source=extension&utm_medium=popup&utm_campaign=extension-go-premium';
+
+/**
+ * Explains why nothing is tracked when the app is connected but website
+ * stats are not available: no Premium, or Web Insights switched off.
+ * Returns true when website stats are off.
+ */
+function updateFeatureNotice(status) {
+  const notice = document.getElementById('featureNotice');
+  const text = document.getElementById('featureNoticeText');
+  const link = document.getElementById('featureNoticeLink');
+  const features = status.connected ? status.features : null;
+
+  if (!features || features.insights) {
+    notice.hidden = true;
+    return false;
+  }
+
+  if (!features.premium) {
+    text.textContent = 'Website stats need WhatPulse Premium.';
+    link.textContent = 'Get WhatPulse Premium';
+    link.href = PREMIUM_URL;
+    link.hidden = false;
+  } else {
+    text.textContent = 'Web Insights is turned off. Turn it on in WhatPulse ' +
+      'under Settings > Active Stats to see website stats.';
+    link.hidden = true;
+  }
+  notice.hidden = false;
+  return true;
+}
+
 async function updateStatus() {
   const statusIndicator = document.getElementById('statusIndicator');
   const statusTitle = document.getElementById('statusTitle');
@@ -97,6 +129,11 @@ async function updateStatus() {
 
     // Get connection status
     const status = await getConnectionStatus();
+
+    if (updateFeatureNotice(status)) {
+      currentDomainEl.textContent = 'Not tracked';
+      currentDomainEl.className = 'domain-value inactive';
+    }
 
     if (status.connected) {
       statusIndicator.className = 'status-indicator connected';

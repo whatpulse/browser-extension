@@ -5,6 +5,13 @@
  * website time data. Also receives input stats from content scripts.
  */
 
+// Safari exposes the WebExtensions API as `browser`; Chrome exposes `chrome`.
+// Map whichever is missing onto the other so the rest of this file can keep
+// using the `chrome.*` namespace it was written against.
+if (typeof globalThis.chrome === 'undefined' && typeof globalThis.browser !== 'undefined') {
+  globalThis.chrome = globalThis.browser;
+}
+
 // Configuration
 const WS_PORT = 3488;  // Fixed port - must match WhatPulse app
 const USAGE_REPORT_INTERVAL_MS = 30000; // 30 seconds
@@ -46,6 +53,40 @@ let accumulatedInput = {};  // { "github.com": { keys: 10, clicks: 5, scrolls: 1
 
 // Metadata tracking: { domain: lastSentTimestamp }
 let metadataSentTimes = {};
+
+// What the WhatPulse app lets this extension do, from hello_ack,
+// pairing_approved and features_update: { premium, insights }. null until
+// the app has said (or when it is an older version that never says), which
+// keeps the old behaviour of sending everything.
+let features = null;
+
+/**
+ * Whether website stats may be collected and sent: Web Insights is on in
+ * the WhatPulse app (which also needs Premium).
+ */
+function insightsAllowed() {
+  return features === null || features.insights === true;
+}
+
+/**
+ * Stores the features the app sent. When Web Insights is off, anything
+ * collected so far is dropped so it is never sent later.
+ */
+function applyFeatures(received) {
+  if (!received || typeof received !== 'object') {
+    return;
+  }
+  features = {
+    premium: received.premium === true,
+    insights: received.insights === true
+  };
+  console.log('[WhatPulse] Features: premium', features.premium,
+    'insights', features.insights);
+  if (!features.insights) {
+    timeTracking.accumulatedTime = {};
+    accumulatedInput = {};
+  }
+}
 
 // Generate stable client ID on first run
 async function initializeClientId() {
@@ -302,7 +343,8 @@ function needsMetadataUpdate(domain) {
  * Send favicon URL for a domain to the app (app will fetch it)
  */
 function sendFaviconUrl(domain, tab) {
-  if (!domain || !websocket || websocket.readyState !== WebSocket.OPEN) {
+  if (!domain || !websocket || websocket.readyState !== WebSocket.OPEN ||
+    !insightsAllowed()) {
     return;
   }
 
@@ -411,6 +453,12 @@ function resumeTimeTracking() {
  * Send usage report to server
  */
 function sendUsageReport() {
+  if (!insightsAllowed()) {
+    timeTracking.accumulatedTime = {};
+    accumulatedInput = {};
+    return;
+  }
+
   // First, record any pending time for current domain
   if (timeTracking.currentDomain && timeTracking.domainStartTime &&
     currentState.isFocused && !currentState.isIdle) {
@@ -485,6 +533,9 @@ function sendUsageReport() {
 // ============ Idle Detection ============
 
 async function checkIdleState() {
+  if (!chrome.idle?.queryState) {
+    return;
+  }
   try {
     const state = await chrome.idle.queryState(IDLE_THRESHOLD_SECONDS);
     const wasIdle = currentState.isIdle;
@@ -543,6 +594,8 @@ function connect() {
     websocket.onclose = (event) => {
       try {
         console.log('[WhatPulse] WebSocket closed:', event.code, event.reason || 'No reason');
+        // The app says again after reconnecting; don't show a stale status.
+        features = null;
         stopUsageReportTimer();
         scheduleReconnect();
       } catch (e) {
@@ -639,6 +692,7 @@ function handleMessage(data) {
     switch (msg.type) {
       case 'hello_ack':
         console.log('[WhatPulse] Authenticated, session token:', msg.session_token);
+        applyFeatures(msg.features);
         onAuthenticated();
         break;
 
@@ -646,7 +700,12 @@ function handleMessage(data) {
         console.log('[WhatPulse] Pairing approved, received auth token');
         config.authToken = msg.auth_token;
         chrome.storage.local.set({ authToken: msg.auth_token });
+        applyFeatures(msg.features);
         onAuthenticated();
+        break;
+
+      case 'features_update':
+        applyFeatures(msg.features);
         break;
 
       case 'error':
@@ -777,18 +836,22 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 });
 
 // Listen for idle state changes
-chrome.idle.onStateChanged.addListener((newState) => {
-  const wasIdle = currentState.isIdle;
-  currentState.isIdle = (newState !== 'active');
+if (chrome.idle?.onStateChanged) {
+  chrome.idle.onStateChanged.addListener((newState) => {
+    const wasIdle = currentState.isIdle;
+    currentState.isIdle = (newState !== 'active');
 
-  console.log('[WhatPulse] Idle state changed:', newState);
+    console.log('[WhatPulse] Idle state changed:', newState);
 
-  if (currentState.isIdle && !wasIdle) {
-    pauseTimeTracking();
-  } else if (!currentState.isIdle && wasIdle && currentState.isFocused) {
-    resumeTimeTracking();
-  }
-});
+    if (currentState.isIdle && !wasIdle) {
+      pauseTimeTracking();
+    } else if (!currentState.isIdle && wasIdle && currentState.isFocused) {
+      resumeTimeTracking();
+    }
+  });
+} else {
+  console.log('[WhatPulse] chrome.idle.onStateChanged unavailable in this browser; idle detection disabled');
+}
 
 // Listen for config changes
 chrome.storage.onChanged.addListener(async (changes, area) => {
@@ -813,7 +876,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const domain = extractDomain(sender.tab.url);
 
     // Only accumulate input when browser is focused and not idle
-    if (domain && currentState.isFocused && !currentState.isIdle) {
+    if (domain && currentState.isFocused && !currentState.isIdle &&
+      insightsAllowed()) {
       if (!accumulatedInput[domain]) {
         accumulatedInput[domain] = { keys: 0, clicks: 0, scrolls: 0, mouseDistanceIn: 0, words: 0 };
       }
@@ -835,6 +899,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       connecting: isConnecting,
       pendingPairing: false, // Could track this state if needed
       currentDomain: currentState.activeDomain,
+      features: isConnected ? features : null,
       reason: !isConnected && !isConnecting ? 'app_not_running' : null
     });
     return true;
