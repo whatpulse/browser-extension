@@ -8,7 +8,9 @@
   "permissions": [
     "tabs",
     "storage",
-    "idle"
+    "idle",
+    "declarativeNetRequestWithHostAccess",
+    "webNavigation"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -27,9 +29,16 @@
     }
   ],
   "background": {
-    "scripts": ["background/background.js"],
+    "scripts": ["focus/siterules.js", "focus/blocker.js", "background/background.js"],
     "persistent": false
   },
+  "web_accessible_resources": [
+    {
+      "resources": ["focus/blocked.html", "focus/blocked.css", "focus/blocked.js",
+        "focus/siterules.js", "focus/pulsar-pointing.svg"],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "action": {
     "default_popup": "popup/popup.html",
     "default_icon": {

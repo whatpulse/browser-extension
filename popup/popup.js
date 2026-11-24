@@ -88,7 +88,7 @@ function updateFeatureNotice(status) {
   }
 
   if (!features.premium) {
-    text.textContent = 'Website stats need WhatPulse Premium.';
+    text.textContent = 'Website stats and website blocking need WhatPulse Premium.';
     link.textContent = 'Get WhatPulse Premium';
     link.href = PREMIUM_URL;
     link.hidden = false;
@@ -99,6 +99,26 @@ function updateFeatureNotice(status) {
   }
   notice.hidden = false;
   return true;
+}
+
+/** "Blocking 3 websites until 14:30" while a focus session blocks sites. */
+function updateFocusCard(status) {
+  const card = document.getElementById('focusCard');
+  const text = document.getElementById('focusText');
+  const focus = status.focus;
+  if (!focus || !focus.active) {
+    card.hidden = true;
+    return;
+  }
+  const count = focus.blockedCount;
+  const sites = count === 1 ? '1 website' : `${count} websites`;
+  if (focus.endsAt) {
+    const until = new Date(focus.endsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    text.textContent = `Blocking ${sites} until ${until}.`;
+  } else {
+    text.textContent = `Blocking ${sites} until the session ends.`;
+  }
+  card.hidden = false;
 }
 
 async function updateStatus() {
@@ -130,6 +150,7 @@ async function updateStatus() {
     // Get connection status
     const status = await getConnectionStatus();
 
+    updateFocusCard(status);
     if (updateFeatureNotice(status)) {
       currentDomainEl.textContent = 'Not tracked';
       currentDomainEl.className = 'domain-value inactive';

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Paused during your focus session</title>
+    <link rel="stylesheet" href="blocked.css" />
+  </head>
+  <body>
+    <main class="card" aria-labelledby="title">
+      <img class="pulsar" src="pulsar-pointing.svg" alt="" width="120" height="120" />
+      <div class="text">
+        <p class="eyebrow">WhatPulse</p>
+        <h1 id="title">Focus session</h1>
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+        <p id="timeLeft" class="time-left" aria-hidden="true"></p>
+        <p id="error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="allowSession" type="button" class="primary" hidden></button>
+          <button id="allowPreset" type="button" class="secondary" hidden></button>
+          <button id="goBack" type="button" class="secondary">Go back</button>
+        </div>
+      </div>
+    </main>
+    <script src="siterules.js"></script>
+    <script src="blocked.js"></script>
+  </body>
+</html>

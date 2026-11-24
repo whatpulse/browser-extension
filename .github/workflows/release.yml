@@ -39,7 +39,7 @@ jobs:
       - name: Switch target and zip files
         run: |
           bash switch-target.sh ${{ matrix.extension }}
-          zip -r ${{ steps.set_zip_name.outputs.zip_name }} manifest.json background* icons* options* popup* content.js
+          zip -r ${{ steps.set_zip_name.outputs.zip_name }} manifest.json background* focus* icons* options* popup* content.js
           mkdir -p release
           cp ${{ steps.set_zip_name.outputs.zip_name }} release/
 

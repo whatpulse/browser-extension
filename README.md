@@ -8,11 +8,37 @@ A unified browser extension that connects to the WhatPulse desktop client via We
 
 The extension uses a **local WebSocket connection** to communicate with the WhatPulse client running on the same machine. It monitors active tabs and sends domain usage information when conditions are met.
 
+## Focus session website blocking
+
+During a WhatPulse focus session the app sends `focus_state` with the
+session's site rules to extensions that list the `focusBlocking`
+capability. While a work phase runs, `focus/blocker.js` turns the rules into
+`declarativeNetRequest` session rules that send blocked sites to
+`focus/blocked.html` (the original URL stays in the page's hash and never
+leaves the browser; only the blocked hostname is reported). Where those rules
+cannot redirect, a `webNavigation` listener does it instead. Tabs already on a
+blocked site are sent to the block page when the work phase starts, and block
+pages go back to their site once it is allowed or the phase ends. Rules are
+dropped when WhatPulse has been unreachable for 60 seconds.
+
+`focus/siterules.js` decides what is blocked; the WhatPulse client implements
+the same rules in C++ and both run `tests/site-match-vectors.json`. Run the
+tests with:
+
+```bash
+node --test tests/
+```
+
 ## Project structure
 
 ```
 ├── background/             # Background service worker
 │   └── background.js
+├── focus/                  # Focus session website blocking
+│   ├── siterules.js        # Hostname matching (shared rules with the app)
+│   ├── blocker.js          # declarativeNetRequest rules, open tabs
+│   └── blocked.html/js/css # The block page
+├── tests/                  # node --test
 ├── popup/                  # Extension popup UI
 │   ├── popup.html
 │   ├── popup.js

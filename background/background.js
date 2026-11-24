@@ -12,6 +12,13 @@ if (typeof globalThis.chrome === 'undefined' && typeof globalThis.browser !== 'u
   globalThis.chrome = globalThis.browser;
 }
 
+// Focus session website blocking. The Chrome service worker loads it here;
+// Firefox and Safari list these files before this one in the manifest.
+if (typeof importScripts === 'function' && typeof globalThis.WhatPulseFocus === 'undefined') {
+  importScripts('../focus/siterules.js', '../focus/blocker.js');
+}
+const Focus = globalThis.WhatPulseFocus;
+
 // Configuration
 const WS_PORT = 3488;  // Fixed port - must match WhatPulse app
 const USAGE_REPORT_INTERVAL_MS = 30000; // 30 seconds
@@ -78,8 +85,11 @@ function applyFeatures(received) {
   }
   features = {
     premium: received.premium === true,
-    insights: received.insights === true
+    insights: received.insights === true,
+    focusBlocking: received.focus_blocking === true
   };
+  // An app that does not say has no website blocking to switch off.
+  Focus.setFocusBlocking(received.focus_blocking !== false);
   console.log('[WhatPulse] Features: premium', features.premium,
     'insights', features.insights);
   if (!features.insights) {
@@ -596,6 +606,8 @@ function connect() {
         console.log('[WhatPulse] WebSocket closed:', event.code, event.reason || 'No reason');
         // The app says again after reconnecting; don't show a stale status.
         features = null;
+        // Keep blocking through a short reconnect, not after WhatPulse quit.
+        Focus.connectionLost();
         stopUsageReportTimer();
         scheduleReconnect();
       } catch (e) {
@@ -672,7 +684,7 @@ async function sendHello() {
     type: 'hello',
     auth_token: config.authToken,
     browser: browserInfo,
-    capabilities: ['activeTab', 'visibility', 'url', 'usageReport'],
+    capabilities: ['activeTab', 'visibility', 'url', 'usageReport', 'focusBlocking'],
     ext_version: chrome.runtime.getManifest().version
   });
 }
@@ -708,8 +720,13 @@ function handleMessage(data) {
         applyFeatures(msg.features);
         break;
 
+      case 'focus_state':
+        Focus.setState(msg.focus);
+        break;
+
       case 'error':
         console.error('[WhatPulse] Server error:', msg.error_code, msg.reason);
+        Focus.onServerError(msg.error_code);
         if (msg.error_code === 'AUTH_FAILED') {
           config.authToken = '';
           chrome.storage.local.remove('authToken');
@@ -871,6 +888,11 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
 
 // Listen for messages from popup/options and content scripts
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // The focus block page.
+  if (Focus.handleRuntimeMessage(message, sender, sendResponse)) {
+    return true;
+  }
+
   // Handle input stats from content script
   if (message.type === 'inputStats' && sender.tab) {
     const domain = extractDomain(sender.tab.url);
@@ -900,6 +922,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       pendingPairing: false, // Could track this state if needed
       currentDomain: currentState.activeDomain,
       features: isConnected ? features : null,
+      focus: Focus.status(),
       reason: !isConnected && !isConnecting ? 'app_not_running' : null
     });
     return true;
@@ -968,6 +991,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 // ============ Initialization ============
+
+Focus.init({ send: sendMessage });
 
 (async () => {
   try {
