@@ -17,9 +17,12 @@ capability. While a work phase runs, `focus/blocker.js` turns the rules into
 `focus/blocked.html` (the original URL stays in the page's hash and never
 leaves the browser; only the blocked hostname is reported). Where those rules
 cannot redirect, a `webNavigation` listener does it instead. Tabs already on a
-blocked site are sent to the block page when the work phase starts, and block
-pages go back to their site once it is allowed or the phase ends. Rules are
-dropped when WhatPulse has been unreachable for 60 seconds.
+blocked site are sent to the block page when the work phase starts. A block
+page goes back to its site right away when the site is allowed, and by itself
+when the work phase ends, except for video and streaming sites
+(`focus/returnpolicy.js`), which would start playing: those show "Continue to
+<site>" instead. Rules are dropped when WhatPulse has been unreachable for 60
+seconds.
 
 `focus/siterules.js` decides what is blocked; the WhatPulse client implements
 the same rules in C++ and both run `tests/site-match-vectors.json`. Run the
@@ -63,13 +66,74 @@ node --test tests/
 - **Firefox**: Firefox and Firefox-based browsers
 - **Safari**: macOS Safari (requires native messaging)
 
-## Security & Privacy
+## What this extension does
 
-- **Local-only**: Extensions only connect to `ws://127.0.0.1:<port>` (localhost)
-- **Domain-only tracking**: Only eTLD+1 domains are sent, never full URLs
-- **No history storage**: Extensions don't store any browsing data
-- **Explicit opt-in**: Users must install the extension and approve pairing
-- **Private browsing**: No data is sent for private/incognito windows
+A summary for IT and security reviewers. Everything below can be checked in
+this repository.
+
+### Where data goes
+
+- **Only to the WhatPulse app on the same computer.** The extension talks to
+  one place: a WebSocket on `ws://127.0.0.1:3488` (localhost). It sends
+  nothing to WhatPulse's servers or anyone else. The only other thing it
+  opens is the "extension installed" page on whatpulse.org, once, on first
+  install.
+- **Only after pairing.** The app has to approve the extension once; until
+  then it sends nothing but its hello.
+- **Web Insights needs WhatPulse Premium and the Web Insights setting.** The
+  app tells the extension whether both are on; while they are not, the
+  extension collects and sends no website stats, and the app drops any it
+  receives.
+
+### What it reads on web pages (`content.js`)
+
+- Counts of keystrokes, mouse clicks, scroll steps, mouse distance and words
+  typed, per website, sent to the background script every few seconds.
+- It looks at which key was pressed only to tell letters and digits from
+  spaces and punctuation, so it can count words. It never stores or sends key
+  values, typed text, form contents or page content.
+- It only listens to input events. It does not change web pages.
+
+### What it sends to the WhatPulse app
+
+- **Web Insights:** per website, the time spent and the input counts above,
+  every 30 seconds. Websites are hostnames (`docs.github.com`, `www.`
+  removed); the app reduces them to the main domain (`github.com`). Never
+  full URLs, paths or page titles. Nothing for private or incognito windows,
+  IP addresses or browser pages.
+- **Favicons:** the addresses of a website's icon, so the app can show it.
+  The app downloads the icon itself.
+- **Focus sessions:** when a page is blocked, its hostname (no hostname for a
+  private window, only that a page was blocked), and "Allow" requests from
+  the block page.
+
+### What it stores in the browser
+
+- Its pairing token and a random install id.
+- Which websites' icons it sent in the last 7 days, so it does not send them
+  again.
+- During a focus session, the session's blocked and allowed websites, so the
+  block page and a restarted background script can use them.
+
+### How focus sessions block websites
+
+Blocking uses the browser's `declarativeNetRequest` rules: the extension
+gives the browser a list of hosts, and the browser itself sends those
+addresses to the extension's block page. The extension does not run code on
+the blocked website, and the website gets no request. The original address
+stays in the block page's address (after the `#`) and is not sent anywhere.
+If WhatPulse is not reachable for 60 seconds, every rule is removed.
+
+### Permissions
+
+| Permission | Why |
+|---|---|
+| Access to all websites (`<all_urls>`) | `content.js` counts input on every website; blocking rules need host access. |
+| `tabs` | Which website is in the active tab (Web Insights), and sending tabs already open on a blocked site to the block page. |
+| `storage` | The pairing token and the items listed above. |
+| `idle` | No time is counted while the computer is idle. |
+| `declarativeNetRequestWithHostAccess` | Focus session blocking rules. |
+| `webNavigation` | Blocking in browsers whose blocking rules cannot redirect (older Safari). |
 
 For full details, see the [WhatPulse Privacy Policy](https://whatpulse.org/privacy).
 

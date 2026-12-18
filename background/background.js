@@ -894,7 +894,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   // Handle input stats from content script
-  if (message.type === 'inputStats' && sender.tab) {
+  // Never for private windows (when the user allowed the extension there).
+  if (message.type === 'inputStats' && sender.tab && !sender.tab.incognito) {
     const domain = extractDomain(sender.tab.url);
 
     // Only accumulate input when browser is focused and not idle

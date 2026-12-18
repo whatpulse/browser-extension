@@ -3,9 +3,12 @@
  * session: the twin of the app's "app is paused" popup.
  *
  * The original URL is in the location hash (put there by the blocking rule)
- * and never leaves the browser. The page reads the session from
- * chrome.storage (written by focus/blocker.js) and goes back to the original
- * URL by itself once the site is allowed or the work phase ends.
+ * and never leaves the browser; the page shows it, since the address bar
+ * shows the extension page. The page reads the session from chrome.storage
+ * (written by focus/blocker.js). Once the site is allowed it goes back to it
+ * right away. When the work phase ends it goes back by itself too, except to
+ * video sites (focus/returnpolicy.js), which would start playing: those
+ * wait for "Continue to <site>".
  */
 (function () {
   'use strict';
@@ -15,6 +18,7 @@
   }
 
   const Rules = globalThis.WhatPulseSiteRules;
+  const ReturnPolicy = globalThis.WhatPulseReturnPolicy;
   const STATE_KEY = 'focusState';
   const ERROR_KEY = 'focusError';
   const RETURN_DELAY_MS = 900;
@@ -25,11 +29,13 @@
   const el = {
     title: document.getElementById('title'),
     message: document.getElementById('message'),
+    address: document.getElementById('address'),
     timeLeft: document.getElementById('timeLeft'),
     error: document.getElementById('error'),
     allowSession: document.getElementById('allowSession'),
     allowPreset: document.getElementById('allowPreset'),
-    goBack: document.getElementById('goBack')
+    continueButton: document.getElementById('continueButton'),
+    closeTab: document.getElementById('closeTab')
   };
 
   let state = null;
@@ -64,27 +70,58 @@
       : `${minutes}:${pad(seconds)} left`;
   }
 
-  function leave(message) {
+  /** The address without the scheme, for showing ("youtube.com/watch?v=1"). */
+  function displayAddress(url) {
+    return url.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+  }
+
+  function goToSite() {
+    if (canReturn()) {
+      location.replace(originalUrl);
+    }
+  }
+
+  /**
+   * The site is open again. After "Allow" (@p allowed) go straight back;
+   * after the session, go back by itself unless the site would start
+   * playing a video, which waits for a click.
+   */
+  function leave(allowed) {
     if (leaving) {
       return;
     }
     leaving = true;
-    el.title.textContent = message;
-    el.message.textContent = canReturn() ? `Taking you back to ${host}.` : '';
     el.timeLeft.textContent = '';
     el.allowSession.hidden = true;
     el.allowPreset.hidden = true;
-    if (canReturn()) {
-      setTimeout(() => location.replace(originalUrl), RETURN_DELAY_MS);
+    el.error.hidden = true;
+
+    const onBreak = !allowed && state && state.phase === 'break';
+    const over = onBreak ? 'Break time' : 'Focus session over';
+    const automatic = allowed || ReturnPolicy.returnsAutomatically(originalUrl);
+    if (automatic || !canReturn()) {
+      el.title.textContent = allowed ? 'Website allowed' : over;
+      el.message.textContent = canReturn() ? `Taking you back to ${host}.` : '';
+      if (canReturn()) {
+        setTimeout(goToSite, RETURN_DELAY_MS);
+      }
+      return;
     }
+
+    document.title = `Continue to ${host}`;
+    el.title.textContent = over;
+    el.message.textContent =
+      `${host} is open again. Video sites wait for you, so nothing starts playing by itself.`;
+    el.continueButton.textContent = `Continue to ${host}`;
+    el.continueButton.hidden = false;
+    el.continueButton.focus();
   }
 
   function render() {
     const current = verdict();
     if (!current.blocked) {
       // Allowed now, or the work phase or session is over.
-      const stillWorking = state && state.active === true;
-      leave(stillWorking ? 'Website allowed' : 'Focus session over');
+      leave(!!(state && state.active === true));
       return;
     }
 
@@ -113,7 +150,7 @@
 
     if (!focusedOnce) {
       focusedOnce = true;
-      (el.allowSession.hidden ? el.goBack : el.allowSession).focus();
+      (el.allowSession.hidden ? el.closeTab : el.allowSession).focus();
     }
     if (!reported) {
       reported = true;
@@ -143,15 +180,22 @@
     });
   }
 
-  function goBack() {
-    if (history.length > 1) {
-      history.back();
-      return;
-    }
+  /**
+   * Closes this tab. The last tab of a window gets a new tab page first, so
+   * the window stays open. ("Go back" used to be here, but the page before
+   * this one is usually the blocked site itself, which is blocked again.)
+   */
+  function closeTab() {
     chrome.tabs.getCurrent((tab) => {
-      if (tab && tab.id !== undefined) {
-        chrome.tabs.remove(tab.id);
+      if (!tab || tab.id === undefined) {
+        return;
       }
+      chrome.tabs.query({ windowId: tab.windowId }, (tabs) => {
+        if (!tabs || tabs.length <= 1) {
+          chrome.tabs.create({ windowId: tab.windowId });
+        }
+        chrome.tabs.remove(tab.id);
+      });
     });
   }
 
@@ -167,12 +211,8 @@
 
   el.allowSession.addEventListener('click', () => allow('session'));
   el.allowPreset.addEventListener('click', () => allow('preset'));
-  el.goBack.addEventListener('click', goBack);
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      goBack();
-    }
-  });
+  el.closeTab.addEventListener('click', closeTab);
+  el.continueButton.addEventListener('click', goToSite);
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') {
@@ -196,6 +236,11 @@
       el.timeLeft.textContent = formatLeft(state.ends_at - Date.now());
     }
   }, 1000);
+
+  if (canReturn()) {
+    el.address.textContent = displayAddress(originalUrl);
+    el.address.title = originalUrl;
+  }
 
   if (!host) {
     // Opened by hand, or a URL the rules never block.

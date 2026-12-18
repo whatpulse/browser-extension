@@ -37,7 +37,7 @@
   "web_accessible_resources": [
     {
       "resources": ["focus/blocked.html", "focus/blocked.css", "focus/blocked.js",
-        "focus/siterules.js", "focus/pulsar-pointing.svg"],
+        "focus/siterules.js", "focus/returnpolicy.js", "focus/pulsar-desk-focus.svg"],
       "matches": ["<all_urls>"]
     }
   ],
