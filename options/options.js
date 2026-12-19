@@ -127,11 +127,66 @@ function showMessage(element, type, text) {
   element.style.display = 'flex';
 }
 
+// ---- Advanced: website blocking --------------------------------------------
+
+const BlockingSetting = globalThis.WhatPulseBlockingSetting;
+
+function formatTime(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Shows the stored setting, and whether a strict session holds it. */
+async function updateBlockingSetting() {
+  const { BLOCKING_OFF_KEY, STATE_KEY, lockedUntil } = BlockingSetting;
+  const stored = await chrome.storage.local.get([BLOCKING_OFF_KEY, STATE_KEY]);
+  const off = stored[BLOCKING_OFF_KEY] === true;
+  // Blocking can always be turned back on.
+  const locked = off ? null : lockedUntil(stored[STATE_KEY], Date.now());
+
+  const checkbox = document.getElementById('blockingOff');
+  checkbox.checked = off;
+  checkbox.disabled = locked !== null;
+  document.getElementById('blockingOffBadge').hidden = !off;
+  document.getElementById('blockingWarning').classList.toggle('active', off);
+  document.getElementById('blockingWarningTitle').textContent = off
+    ? 'Your focus sessions do not block websites in this browser'
+    : 'This changes your focus sessions';
+  document.getElementById('blockingWarningText').textContent = off
+    ? 'Every website stays open, including the ones you chose to block. ' +
+      'WhatPulse still pauses apps. Clear the checkbox to block websites again.'
+    : 'Websites you chose to block will stay open in this browser, also in a ' +
+      'session that is already running. WhatPulse still pauses apps, and ' +
+      'other browsers keep blocking.';
+
+  const hint = document.getElementById('blockingLocked');
+  const text = locked !== null
+    ? `A strict focus session is running, so you cannot turn blocking off before ${formatTime(locked)}.`
+    : '';
+  if (hint.textContent !== text) {
+    hint.textContent = text; // Only on a change: screen readers announce it.
+  }
+}
+
+document.getElementById('blockingOff').addEventListener('change', async (event) => {
+  const { BLOCKING_OFF_KEY, STATE_KEY, lockedUntil } = BlockingSetting;
+  const off = event.target.checked;
+  const stored = await chrome.storage.local.get([STATE_KEY]);
+  // A strict session may have started since the page was last updated.
+  if (!off || lockedUntil(stored[STATE_KEY], Date.now()) === null) {
+    await chrome.storage.local.set({ [BLOCKING_OFF_KEY]: off });
+  }
+  updateBlockingSetting();
+});
+
 // Event listeners
 document.getElementById('testBtn').addEventListener('click', testConnection);
 
 // Initialize
 updateConnectionStatus();
+updateBlockingSetting();
 
 // Update status periodically
-setInterval(updateConnectionStatus, 2000);
+setInterval(() => {
+  updateConnectionStatus();
+  updateBlockingSetting();
+}, 2000);

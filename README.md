@@ -24,6 +24,11 @@ when the work phase ends, except for video and streaming sites
 <site>" instead. Rules are dropped when WhatPulse has been unreachable for 60
 seconds.
 
+"Turn off website blocking in this browser" (options page, under Advanced)
+drops all rules and connects again without the `focusBlocking` capability, so
+the app knows this browser does not block. Blocking cannot be turned off while a
+strict session runs.
+
 `focus/siterules.js` decides what is blocked; the WhatPulse client implements
 the same rules in C++ and both run `tests/site-match-vectors.json`. Run the
 tests with:
@@ -49,6 +54,7 @@ node --test tests/
 ├── options/                # Options page
 │   ├── options.html
 │   ├── options.js
+│   ├── blockingsetting.js  # When website blocking can be turned off
 │   └── options.css
 ├── icons/                  # Extension icons (16, 32, 48, 128, 400px)
 ├── content.js              # Content script for input tracking
@@ -112,6 +118,7 @@ this repository.
 - Its pairing token and a random install id.
 - Which websites' icons it sent in the last 7 days, so it does not send them
   again.
+- Whether you turned website blocking off.
 - During a focus session, the session's blocked and allowed websites, so the
   block page and a restarted background script can use them.
 

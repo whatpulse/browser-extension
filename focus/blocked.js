@@ -39,10 +39,16 @@
   };
 
   let state = null;
+  let blockingOff = false; // Turned off on the options page
   let reported = false;
   let leaving = false;
   let allowRequestedAt = 0;
   let focusedOnce = false;
+
+  function readState(saved) {
+    state = saved && saved.focusBlocking !== false ? saved.state : null;
+    blockingOff = !!(saved && saved.blockingOff === true);
+  }
 
   function canReturn() {
     return /^https?:\/\//i.test(originalUrl);
@@ -97,7 +103,8 @@
     el.error.hidden = true;
 
     const onBreak = !allowed && state && state.phase === 'break';
-    const over = onBreak ? 'Break time' : 'Focus session over';
+    const over = blockingOff ? 'Website blocking is off'
+      : onBreak ? 'Break time' : 'Focus session over';
     const automatic = allowed || ReturnPolicy.returnsAutomatically(originalUrl);
     if (automatic || !canReturn()) {
       el.title.textContent = allowed ? 'Website allowed' : over;
@@ -220,7 +227,7 @@
     }
     if (changes[STATE_KEY]) {
       const saved = changes[STATE_KEY].newValue;
-      state = saved && saved.focusBlocking !== false ? saved.state : null;
+      readState(saved);
       render();
     }
     if (changes[ERROR_KEY] && allowRequestedAt) {
@@ -252,7 +259,7 @@
 
   chrome.storage.local.get([STATE_KEY], (stored) => {
     const saved = stored && stored[STATE_KEY];
-    state = saved && saved.focusBlocking !== false ? saved.state : null;
+    readState(saved);
     render();
   });
 })();

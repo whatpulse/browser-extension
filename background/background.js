@@ -29,13 +29,15 @@ const METADATA_MAX_AGE_DAYS = 7; // Update metadata after 7 days
 // State
 let config = {
   authToken: '',
-  enabled: true  // Enabled by default - pairing handles auth
+  enabled: true,  // Enabled by default - pairing handles auth
+  blockingOff: false  // Website blocking turned off on the options page
 };
 
 let clientId = null;
 let websocket = null;
 let usageReportTimer = null;
 let reconnectTimer = null;
+let helloChanged = false;  // Closed on purpose, to say hello again
 
 // Current tracking state
 let currentState = {
@@ -125,9 +127,11 @@ function generateUUID() {
 
 // Load configuration from storage
 async function loadConfig() {
-  const stored = await chrome.storage.local.get(['authToken', 'enabled']);
+  const stored = await chrome.storage.local.get(['authToken', 'enabled',
+    Focus.BLOCKING_OFF_KEY]);
   config.authToken = stored.authToken || '';
   config.enabled = stored.enabled ?? true;
+  config.blockingOff = stored[Focus.BLOCKING_OFF_KEY] === true;
 
   console.log('[WhatPulse] Config loaded:', {
     hasToken: !!config.authToken,
@@ -609,7 +613,8 @@ function connect() {
         // Keep blocking through a short reconnect, not after WhatPulse quit.
         Focus.connectionLost();
         stopUsageReportTimer();
-        scheduleReconnect();
+        scheduleReconnect(helloChanged ? 0 : RECONNECT_DELAY_MS);
+        helloChanged = false;
       } catch (e) {
         console.log('[WhatPulse] Error in onclose handler:', e.message);
       }
@@ -647,15 +652,30 @@ function disconnect() {
   }
 }
 
-function scheduleReconnect() {
+/**
+ * Connects again, so the app gets a new hello. It only reads the
+ * capabilities there, and takes a second hello on the same connection for a
+ * duplicate client. A connection that is still opening says hello later.
+ */
+function reconnectForNewHello() {
+  if (!websocket || websocket.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  sendUsageReport();
+  sendGoodbye('Settings changed');
+  helloChanged = true;
+  websocket.close();
+}
+
+function scheduleReconnect(delayMs = RECONNECT_DELAY_MS) {
   if (reconnectTimer) return;
   if (!config.enabled) return;
 
-  console.log('[WhatPulse] Reconnecting in', RECONNECT_DELAY_MS / 1000, 'seconds');
+  console.log('[WhatPulse] Reconnecting in', delayMs / 1000, 'seconds');
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connect();
-  }, RECONNECT_DELAY_MS);
+  }, delayMs);
 }
 
 // ============ Message Handlers ============
@@ -680,11 +700,17 @@ function sendMessage(msg) {
 
 async function sendHello() {
   const browserInfo = await getBrowserInfo();
+  const capabilities = ['activeTab', 'visibility', 'url', 'usageReport'];
+  // Left out when the user turned blocking off, so the app does not count on
+  // this browser and can say so.
+  if (!config.blockingOff) {
+    capabilities.push('focusBlocking');
+  }
   sendMessage({
     type: 'hello',
     auth_token: config.authToken,
     browser: browserInfo,
-    capabilities: ['activeTab', 'visibility', 'url', 'usageReport', 'focusBlocking'],
+    capabilities,
     ext_version: chrome.runtime.getManifest().version
   });
 }
@@ -874,6 +900,13 @@ if (chrome.idle?.onStateChanged) {
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area === 'local') {
     console.log('[WhatPulse] Storage changed:', Object.keys(changes));
+
+    const blocking = changes[Focus.BLOCKING_OFF_KEY];
+    if (blocking) {
+      config.blockingOff = blocking.newValue === true;
+      Focus.setBlockingOff(config.blockingOff);
+      reconnectForNewHello();
+    }
 
     const wasEnabled = config.enabled;
     await loadConfig();

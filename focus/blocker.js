@@ -22,6 +22,8 @@
   const BLOCK_PAGE = 'focus/blocked.html';
   const STATE_KEY = 'focusState';
   const ERROR_KEY = 'focusError';
+  // "Turn off website blocking" on the options page: true when it is off.
+  const BLOCKING_OFF_KEY = 'focusBlockingOff';
   const REPORT_INTERVAL_MS = 10000;
   // Rules never outlive the WhatPulse connection by more than this.
   const CONNECTION_GRACE_MS = 60000;
@@ -31,6 +33,7 @@
   let send = () => false;
   let state = null;          // Last focus_state payload from WhatPulse
   let focusBlocking = true;  // features.focus_blocking (true for older apps)
+  let blockingOff = false;   // The user turned blocking off in this browser
   let fallbackMode = false;  // Navigation listener instead of DNR redirects
   let lostTimer = null;
   const lastReport = new Map(); // host -> ms
@@ -45,7 +48,7 @@
 
   /** Whether the current state blocks anything at all. */
   function isActive() {
-    return !!(state && state.active === true && focusBlocking);
+    return !!(state && state.active === true && focusBlocking && !blockingOff);
   }
 
   /** {blocked, rule} for a URL under the current state. */
@@ -198,7 +201,7 @@
     if (state && state.session !== previousSession) {
       lastReport.clear();
     }
-    await chrome.storage.local.set({ [STATE_KEY]: { state, focusBlocking, receivedAt: Date.now() } });
+    await chrome.storage.local.set({ [STATE_KEY]: { state, focusBlocking, blockingOff, receivedAt: Date.now() } });
     await applyRules();
     if (isActive() && (!wasActive || state.session !== previousSession)) {
       sweepOpenTabs();
@@ -211,6 +214,19 @@
     if (changed) {
       setState(state);
     }
+  }
+
+  /**
+   * The user turned blocking off or on in this browser. Off opens everything
+   * at once and forgets the session: WhatPulse sends it again when blocking is
+   * back on (background.js says hello again with or without `focusBlocking`).
+   */
+  async function setBlockingOff(off) {
+    if (blockingOff === off) {
+      return;
+    }
+    blockingOff = off;
+    await setState(off ? null : state);
   }
 
   /** The WhatPulse connection dropped: keep blocking for a short while. */
@@ -293,9 +309,10 @@
   /** Picks up the last state (the service worker restarted mid-session). */
   async function restore() {
     try {
-      const stored = await chrome.storage.local.get([STATE_KEY]);
+      const stored = await chrome.storage.local.get([STATE_KEY, BLOCKING_OFF_KEY]);
+      blockingOff = stored[BLOCKING_OFF_KEY] === true;
       const saved = stored[STATE_KEY];
-      if (saved && saved.state && saved.state.active) {
+      if (!blockingOff && saved && saved.state && saved.state.active) {
         state = saved.state;
         focusBlocking = saved.focusBlocking !== false;
         await applyRules();
@@ -322,8 +339,9 @@
     };
   }
 
-  const api = { init, setState, setFocusBlocking, connectionLost, onServerError,
-    handleRuntimeMessage, status, buildRules, BLOCK_PAGE, STATE_KEY, ERROR_KEY };
+  const api = { init, setState, setFocusBlocking, setBlockingOff, connectionLost, onServerError,
+    handleRuntimeMessage, status, buildRules, BLOCK_PAGE, STATE_KEY, ERROR_KEY,
+    BLOCKING_OFF_KEY };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {

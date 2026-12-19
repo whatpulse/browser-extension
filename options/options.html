@@ -131,11 +131,60 @@
         </div>
       </div>
 
+      <details class="card advanced">
+        <summary class="card-title">
+          <svg
+            class="chevron"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <polyline points="9 6 15 12 9 18"></polyline>
+          </svg>
+          Advanced
+          <span id="blockingOffBadge" class="badge" hidden>Website blocking is off</span>
+        </summary>
+
+        <div class="advanced-content">
+          <label class="check-row" for="blockingOff">
+            <input
+              type="checkbox"
+              id="blockingOff"
+              aria-describedby="blockingWarning blockingLocked"
+            />
+            <span>Turn off website blocking in this browser</span>
+          </label>
+
+          <div id="blockingWarning" class="warning">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path d="M12 3L2 20h20L12 3z"></path>
+              <line x1="12" y1="10" x2="12" y2="14"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <div>
+              <strong id="blockingWarningTitle"></strong>
+              <span id="blockingWarningText"></span>
+            </div>
+          </div>
+
+          <p id="blockingLocked" class="form-hint" role="status"></p>
+        </div>
+      </details>
+
       <div class="footer">
         <a href="https://whatpulse.org" target="_blank">whatpulse.org</a>
       </div>
     </div>
 
+    <script src="blockingsetting.js"></script>
     <script src="options.js"></script>
   </body>
 </html>
