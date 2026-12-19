@@ -22,7 +22,8 @@ page goes back to its site right away when the site is allowed, and by itself
 when the work phase ends, except for video and streaming sites
 (`focus/returnpolicy.js`), which would start playing: those show "Continue to
 <site>" instead. Rules are dropped when WhatPulse has been unreachable for 60
-seconds.
+seconds, or when the work phase ends if that is sooner. An alarm does this when
+the browser has suspended the background script.
 
 "Turn off website blocking in this browser" (options page, under Advanced)
 drops all rules and connects again without the `focusBlocking` capability, so
@@ -34,7 +35,7 @@ the same rules in C++ and both run `tests/site-match-vectors.json`. Run the
 tests with:
 
 ```bash
-node --test tests/
+node --test tests/*.test.js
 ```
 
 ## Project structure
@@ -140,6 +141,7 @@ If WhatPulse is not reachable for 60 seconds, every rule is removed.
 | `storage` | The pairing token and the items listed above. |
 | `idle` | No time is counted while the computer is idle. |
 | `declarativeNetRequestWithHostAccess` | Focus session blocking rules. |
+| `alarms` | Stopping website blocking on time when WhatPulse is gone. |
 | `webNavigation` | Blocking in browsers whose blocking rules cannot redirect (older Safari). |
 
 For full details, see the [WhatPulse Privacy Policy](https://whatpulse.org/privacy).

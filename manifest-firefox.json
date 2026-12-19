@@ -21,6 +21,7 @@
     "tabs",
     "storage",
     "idle",
+    "alarms",
     "declarativeNetRequestWithHostAccess",
     "webNavigation"
   ],

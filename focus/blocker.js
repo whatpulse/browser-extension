@@ -27,6 +27,11 @@
   const REPORT_INTERVAL_MS = 10000;
   // Rules never outlive the WhatPulse connection by more than this.
   const CONNECTION_GRACE_MS = 60000;
+  // When the connection dropped, in ms. Stored, because the browser suspends
+  // the background script (Chrome after about 30 seconds), which loses timers
+  // while the blocking rules stay active.
+  const LOST_KEY = 'focusConnectionLostAt';
+  const LOST_ALARM = 'focusConnectionLost';
   const ALLOW_PRIORITY_OFFSET = 1; // allow beats block at the same specificity
   const LOCAL_ALLOW_PRIORITY = 100000;
 
@@ -35,6 +40,7 @@
   let focusBlocking = true;  // features.focus_blocking (true for older apps)
   let blockingOff = false;   // The user turned blocking off in this browser
   let fallbackMode = false;  // Navigation listener instead of DNR redirects
+  let lostAt = null;         // When the connection dropped, null while connected
   let lostTimer = null;
   const lastReport = new Map(); // host -> ms
 
@@ -169,6 +175,9 @@
   }
 
   function onBeforeNavigate(details) {
+    if (expireIfDue()) {
+      return;
+    }
     if (!fallbackMode || details.frameId !== 0 || isBlockPage(details.url)) {
       return;
     }
@@ -194,14 +203,15 @@
     const wasActive = isActive();
     const previousSession = state && state.session;
     state = next && typeof next === 'object' ? next : null;
-    if (lostTimer) {
-      clearTimeout(lostTimer);
-      lostTimer = null;
-    }
+    lostAt = null;
+    clearExpiry();
     if (state && state.session !== previousSession) {
       lastReport.clear();
     }
-    await chrome.storage.local.set({ [STATE_KEY]: { state, focusBlocking, blockingOff, receivedAt: Date.now() } });
+    await chrome.storage.local.set({
+      [STATE_KEY]: { state, focusBlocking, blockingOff, receivedAt: Date.now() },
+      [LOST_KEY]: null
+    });
     await applyRules();
     if (isActive() && (!wasActive || state.session !== previousSession)) {
       sweepOpenTabs();
@@ -229,16 +239,64 @@
     await setState(off ? null : state);
   }
 
-  /** The WhatPulse connection dropped: keep blocking for a short while. */
+  /**
+   * When blocking stops without a connection: after the grace period, or when
+   * the work phase ends if that is sooner.
+   */
+  function expiresAt() {
+    const graceEnd = lostAt + CONNECTION_GRACE_MS;
+    return typeof state.ends_at === 'number' ? Math.min(graceEnd, state.ends_at) : graceEnd;
+  }
+
+  /** Stops blocking when it is due. Returns whether it did. */
+  function expireIfDue() {
+    if (lostAt === null || !isActive() || Date.now() < expiresAt()) {
+      return false;
+    }
+    console.log('[WhatPulse] No WhatPulse connection, focus blocking stopped');
+    setState(null);
+    return true;
+  }
+
+  function clearExpiry() {
+    if (lostTimer) {
+      clearTimeout(lostTimer);
+      lostTimer = null;
+    }
+    if (chrome.alarms) {
+      chrome.alarms.clear(LOST_ALARM);
+    }
+  }
+
+  /** The timer is on time; the alarm also wakes a suspended background script. */
+  function scheduleExpiry() {
+    clearExpiry();
+    const when = expiresAt();
+    lostTimer = setTimeout(expireIfDue, Math.max(0, when - Date.now()));
+    if (chrome.alarms) {
+      chrome.alarms.create(LOST_ALARM, { when });
+    }
+  }
+
+  if (hasChrome && chrome.alarms) {
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm.name === LOST_ALARM) {
+        expireIfDue();
+      }
+    });
+  }
+
+  /**
+   * The WhatPulse connection dropped: keep blocking for a short while. Failed
+   * attempts to reconnect call this again and do not extend it.
+   */
   function connectionLost() {
-    if (lostTimer || !isActive()) {
+    if (lostAt !== null || !isActive()) {
       return;
     }
-    lostTimer = setTimeout(() => {
-      lostTimer = null;
-      console.log('[WhatPulse] No WhatPulse connection, focus blocking stopped');
-      setState(null);
-    }, CONNECTION_GRACE_MS);
+    lostAt = Date.now();
+    chrome.storage.local.set({ [LOST_KEY]: lostAt });
+    scheduleExpiry();
   }
 
   /** Called with the app's error replies (a refused "Allow"). */
@@ -309,15 +367,26 @@
   /** Picks up the last state (the service worker restarted mid-session). */
   async function restore() {
     try {
-      const stored = await chrome.storage.local.get([STATE_KEY, BLOCKING_OFF_KEY]);
+      const stored = await chrome.storage.local.get([STATE_KEY, BLOCKING_OFF_KEY, LOST_KEY]);
       blockingOff = stored[BLOCKING_OFF_KEY] === true;
       const saved = stored[STATE_KEY];
       if (!blockingOff && saved && saved.state && saved.state.active) {
         state = saved.state;
         focusBlocking = saved.focusBlocking !== false;
+        // Until WhatPulse confirms it, the old state only gets the grace
+        // period, counted from when the connection dropped.
+        if (typeof stored[LOST_KEY] === 'number') {
+          lostAt = stored[LOST_KEY];
+        } else {
+          connectionLost();
+        }
+        if (expireIfDue()) {
+          return;
+        }
+        if (lostAt !== null) {
+          scheduleExpiry();
+        }
         await applyRules();
-        // Until WhatPulse confirms it, the old state only gets the grace period.
-        connectionLost();
       } else {
         await replaceSessionRules([]);
       }
@@ -339,9 +408,9 @@
     };
   }
 
-  const api = { init, setState, setFocusBlocking, setBlockingOff, connectionLost, onServerError,
+  const api = { init, restore, setState, setFocusBlocking, setBlockingOff, connectionLost, onServerError,
     handleRuntimeMessage, status, buildRules, BLOCK_PAGE, STATE_KEY, ERROR_KEY,
-    BLOCKING_OFF_KEY };
+    BLOCKING_OFF_KEY, LOST_KEY, CONNECTION_GRACE_MS };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {
