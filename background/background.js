@@ -5,6 +5,20 @@
  * website time data. Also receives input stats from content scripts.
  */
 
+// Safari exposes the WebExtensions API as `browser`; Chrome exposes `chrome`.
+// Map whichever is missing onto the other so the rest of this file can keep
+// using the `chrome.*` namespace it was written against.
+if (typeof globalThis.chrome === 'undefined' && typeof globalThis.browser !== 'undefined') {
+  globalThis.chrome = globalThis.browser;
+}
+
+// Focus session website blocking. The Chrome service worker loads it here;
+// Firefox and Safari list these files before this one in the manifest.
+if (typeof importScripts === 'function' && typeof globalThis.WhatPulseFocus === 'undefined') {
+  importScripts('../focus/siterules.js', '../focus/blocker.js');
+}
+const Focus = globalThis.WhatPulseFocus;
+
 // Configuration
 const WS_PORT = 3488;  // Fixed port - must match WhatPulse app
 const USAGE_REPORT_INTERVAL_MS = 30000; // 30 seconds
@@ -15,13 +29,15 @@ const METADATA_MAX_AGE_DAYS = 7; // Update metadata after 7 days
 // State
 let config = {
   authToken: '',
-  enabled: true  // Enabled by default - pairing handles auth
+  enabled: true,  // Enabled by default - pairing handles auth
+  blockingOff: false  // Website blocking turned off on the options page
 };
 
 let clientId = null;
 let websocket = null;
 let usageReportTimer = null;
 let reconnectTimer = null;
+let helloChanged = false;  // Closed on purpose, to say hello again
 
 // Current tracking state
 let currentState = {
@@ -46,6 +62,43 @@ let accumulatedInput = {};  // { "github.com": { keys: 10, clicks: 5, scrolls: 1
 
 // Metadata tracking: { domain: lastSentTimestamp }
 let metadataSentTimes = {};
+
+// What the WhatPulse app lets this extension do, from hello_ack,
+// pairing_approved and features_update: { premium, insights }. null until
+// the app has said (or when it is an older version that never says), which
+// keeps the old behaviour of sending everything.
+let features = null;
+
+/**
+ * Whether website stats may be collected and sent: Web Insights is on in
+ * the WhatPulse app (which also needs Premium).
+ */
+function insightsAllowed() {
+  return features === null || features.insights === true;
+}
+
+/**
+ * Stores the features the app sent. When Web Insights is off, anything
+ * collected so far is dropped so it is never sent later.
+ */
+function applyFeatures(received) {
+  if (!received || typeof received !== 'object') {
+    return;
+  }
+  features = {
+    premium: received.premium === true,
+    insights: received.insights === true,
+    focusBlocking: received.focus_blocking === true
+  };
+  // An app that does not say has no website blocking to switch off.
+  Focus.setFocusBlocking(received.focus_blocking !== false);
+  console.log('[WhatPulse] Features: premium', features.premium,
+    'insights', features.insights);
+  if (!features.insights) {
+    timeTracking.accumulatedTime = {};
+    accumulatedInput = {};
+  }
+}
 
 // Generate stable client ID on first run
 async function initializeClientId() {
@@ -74,9 +127,11 @@ function generateUUID() {
 
 // Load configuration from storage
 async function loadConfig() {
-  const stored = await chrome.storage.local.get(['authToken', 'enabled']);
+  const stored = await chrome.storage.local.get(['authToken', 'enabled',
+    Focus.BLOCKING_OFF_KEY]);
   config.authToken = stored.authToken || '';
   config.enabled = stored.enabled ?? true;
+  config.blockingOff = stored[Focus.BLOCKING_OFF_KEY] === true;
 
   console.log('[WhatPulse] Config loaded:', {
     hasToken: !!config.authToken,
@@ -302,7 +357,8 @@ function needsMetadataUpdate(domain) {
  * Send favicon URL for a domain to the app (app will fetch it)
  */
 function sendFaviconUrl(domain, tab) {
-  if (!domain || !websocket || websocket.readyState !== WebSocket.OPEN) {
+  if (!domain || !websocket || websocket.readyState !== WebSocket.OPEN ||
+    !insightsAllowed()) {
     return;
   }
 
@@ -411,6 +467,12 @@ function resumeTimeTracking() {
  * Send usage report to server
  */
 function sendUsageReport() {
+  if (!insightsAllowed()) {
+    timeTracking.accumulatedTime = {};
+    accumulatedInput = {};
+    return;
+  }
+
   // First, record any pending time for current domain
   if (timeTracking.currentDomain && timeTracking.domainStartTime &&
     currentState.isFocused && !currentState.isIdle) {
@@ -485,6 +547,9 @@ function sendUsageReport() {
 // ============ Idle Detection ============
 
 async function checkIdleState() {
+  if (!chrome.idle?.queryState) {
+    return;
+  }
   try {
     const state = await chrome.idle.queryState(IDLE_THRESHOLD_SECONDS);
     const wasIdle = currentState.isIdle;
@@ -543,8 +608,13 @@ function connect() {
     websocket.onclose = (event) => {
       try {
         console.log('[WhatPulse] WebSocket closed:', event.code, event.reason || 'No reason');
+        // The app says again after reconnecting; don't show a stale status.
+        features = null;
+        // Keep blocking through a short reconnect, not after WhatPulse quit.
+        Focus.connectionLost();
         stopUsageReportTimer();
-        scheduleReconnect();
+        scheduleReconnect(helloChanged ? 0 : RECONNECT_DELAY_MS);
+        helloChanged = false;
       } catch (e) {
         console.log('[WhatPulse] Error in onclose handler:', e.message);
       }
@@ -582,15 +652,30 @@ function disconnect() {
   }
 }
 
-function scheduleReconnect() {
+/**
+ * Connects again, so the app gets a new hello. It only reads the
+ * capabilities there, and takes a second hello on the same connection for a
+ * duplicate client. A connection that is still opening says hello later.
+ */
+function reconnectForNewHello() {
+  if (!websocket || websocket.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  sendUsageReport();
+  sendGoodbye('Settings changed');
+  helloChanged = true;
+  websocket.close();
+}
+
+function scheduleReconnect(delayMs = RECONNECT_DELAY_MS) {
   if (reconnectTimer) return;
   if (!config.enabled) return;
 
-  console.log('[WhatPulse] Reconnecting in', RECONNECT_DELAY_MS / 1000, 'seconds');
+  console.log('[WhatPulse] Reconnecting in', delayMs / 1000, 'seconds');
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connect();
-  }, RECONNECT_DELAY_MS);
+  }, delayMs);
 }
 
 // ============ Message Handlers ============
@@ -615,11 +700,17 @@ function sendMessage(msg) {
 
 async function sendHello() {
   const browserInfo = await getBrowserInfo();
+  const capabilities = ['activeTab', 'visibility', 'url', 'usageReport'];
+  // Left out when the user turned blocking off, so the app does not count on
+  // this browser and can say so.
+  if (!config.blockingOff) {
+    capabilities.push('focusBlocking');
+  }
   sendMessage({
     type: 'hello',
     auth_token: config.authToken,
     browser: browserInfo,
-    capabilities: ['activeTab', 'visibility', 'url', 'usageReport'],
+    capabilities,
     ext_version: chrome.runtime.getManifest().version
   });
 }
@@ -639,6 +730,7 @@ function handleMessage(data) {
     switch (msg.type) {
       case 'hello_ack':
         console.log('[WhatPulse] Authenticated, session token:', msg.session_token);
+        applyFeatures(msg.features);
         onAuthenticated();
         break;
 
@@ -646,11 +738,21 @@ function handleMessage(data) {
         console.log('[WhatPulse] Pairing approved, received auth token');
         config.authToken = msg.auth_token;
         chrome.storage.local.set({ authToken: msg.auth_token });
+        applyFeatures(msg.features);
         onAuthenticated();
+        break;
+
+      case 'features_update':
+        applyFeatures(msg.features);
+        break;
+
+      case 'focus_state':
+        Focus.setState(msg.focus);
         break;
 
       case 'error':
         console.error('[WhatPulse] Server error:', msg.error_code, msg.reason);
+        Focus.onServerError(msg.error_code);
         if (msg.error_code === 'AUTH_FAILED') {
           config.authToken = '';
           chrome.storage.local.remove('authToken');
@@ -777,23 +879,34 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 });
 
 // Listen for idle state changes
-chrome.idle.onStateChanged.addListener((newState) => {
-  const wasIdle = currentState.isIdle;
-  currentState.isIdle = (newState !== 'active');
+if (chrome.idle?.onStateChanged) {
+  chrome.idle.onStateChanged.addListener((newState) => {
+    const wasIdle = currentState.isIdle;
+    currentState.isIdle = (newState !== 'active');
 
-  console.log('[WhatPulse] Idle state changed:', newState);
+    console.log('[WhatPulse] Idle state changed:', newState);
 
-  if (currentState.isIdle && !wasIdle) {
-    pauseTimeTracking();
-  } else if (!currentState.isIdle && wasIdle && currentState.isFocused) {
-    resumeTimeTracking();
-  }
-});
+    if (currentState.isIdle && !wasIdle) {
+      pauseTimeTracking();
+    } else if (!currentState.isIdle && wasIdle && currentState.isFocused) {
+      resumeTimeTracking();
+    }
+  });
+} else {
+  console.log('[WhatPulse] chrome.idle.onStateChanged unavailable in this browser; idle detection disabled');
+}
 
 // Listen for config changes
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area === 'local') {
     console.log('[WhatPulse] Storage changed:', Object.keys(changes));
+
+    const blocking = changes[Focus.BLOCKING_OFF_KEY];
+    if (blocking) {
+      config.blockingOff = blocking.newValue === true;
+      Focus.setBlockingOff(config.blockingOff);
+      reconnectForNewHello();
+    }
 
     const wasEnabled = config.enabled;
     await loadConfig();
@@ -808,12 +921,19 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
 
 // Listen for messages from popup/options and content scripts
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // The focus block page.
+  if (Focus.handleRuntimeMessage(message, sender, sendResponse)) {
+    return true;
+  }
+
   // Handle input stats from content script
-  if (message.type === 'inputStats' && sender.tab) {
+  // Never for private windows (when the user allowed the extension there).
+  if (message.type === 'inputStats' && sender.tab && !sender.tab.incognito) {
     const domain = extractDomain(sender.tab.url);
 
     // Only accumulate input when browser is focused and not idle
-    if (domain && currentState.isFocused && !currentState.isIdle) {
+    if (domain && currentState.isFocused && !currentState.isIdle &&
+      insightsAllowed()) {
       if (!accumulatedInput[domain]) {
         accumulatedInput[domain] = { keys: 0, clicks: 0, scrolls: 0, mouseDistanceIn: 0, words: 0 };
       }
@@ -835,6 +955,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       connecting: isConnecting,
       pendingPairing: false, // Could track this state if needed
       currentDomain: currentState.activeDomain,
+      features: isConnected ? features : null,
+      focus: Focus.status(),
       reason: !isConnected && !isConnecting ? 'app_not_running' : null
     });
     return true;
@@ -903,6 +1025,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 // ============ Initialization ============
+
+Focus.init({ send: sendMessage });
 
 (async () => {
   try {

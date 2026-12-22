@@ -20,7 +20,10 @@
   "permissions": [
     "tabs",
     "storage",
-    "idle"
+    "idle",
+    "alarms",
+    "declarativeNetRequestWithHostAccess",
+    "webNavigation"
   ],
   "content_security_policy": {
     "extension_pages": "default-src 'self'; connect-src ws://127.0.0.1:3488 ws://localhost:3488"
@@ -43,10 +46,20 @@
   ],
   "background": {
     "scripts": [
+      "focus/siterules.js",
+      "focus/blocker.js",
       "background/background.js"
     ],
     "type": "module"
   },
+  "web_accessible_resources": [
+    {
+      "resources": ["focus/blocked.html", "focus/blocked.css", "focus/blocked.js",
+        "focus/siterules.js", "focus/returnpolicy.js", "focus/pulsar-desk-focus.svg",
+        "focus/favicon.svg"],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "action": {
     "default_popup": "popup/popup.html",
     "default_icon": {
