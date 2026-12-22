@@ -16,7 +16,7 @@ capability. While a work phase runs, `focus/blocker.js` turns the rules into
 `declarativeNetRequest` session rules that send blocked sites to
 `focus/blocked.html` (the original URL stays in the page's hash and never
 leaves the browser; only the blocked hostname is reported). Where those rules
-cannot redirect, a `webNavigation` listener does it instead. Tabs already on a
+cannot redirect, a `webNavigation` listener (`tabs.onUpdated` in Chrome) does it instead. Tabs already on a
 blocked site are sent to the block page when the work phase starts. A block
 page goes back to its site right away when the site is allowed, and by itself
 when the work phase ends, except for video and streaming sites
@@ -142,7 +142,7 @@ If WhatPulse is not reachable for 60 seconds, every rule is removed.
 | `idle` | No time is counted while the computer is idle. |
 | `declarativeNetRequestWithHostAccess` | Focus session blocking rules. |
 | `alarms` | Stopping website blocking on time when WhatPulse is gone. |
-| `webNavigation` | Blocking in browsers whose blocking rules cannot redirect (older Safari). |
+| `webNavigation` (not in Chrome) | Blocking in browsers whose blocking rules cannot redirect (older Safari). |
 
 For full details, see the [WhatPulse Privacy Policy](https://whatpulse.org/privacy).
 
